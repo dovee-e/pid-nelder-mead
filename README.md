@@ -111,7 +111,7 @@ This project uses an **exact circular delay buffer**:
 
 $$\tau\,\dot{x} = -x + K u \quad \text{(RK4, no approximation)}$$
 
-$$y(t) = x(t - n\,\Delta t), \qquad n = \operatorname{round}\!\left(\frac{\theta}{\Delta t}\right)$$
+$$y(t) = x(t - n\,\Delta t), \qquad n = \mathrm{round}\!\left(\frac{\theta}{\Delta t}\right)$$
 
 The buffer stores the last $n$ plant outputs on the stack — zero heap allocation,
 zero approximation error beyond the $\Delta t = 0.5\,\text{s}$ discretisation.
