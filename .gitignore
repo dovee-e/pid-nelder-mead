@@ -10,7 +10,6 @@ optimization_results.txt
 cost_history.txt
 zn_response.txt
 plant_params.txt
-PID_AutoTuning_Results.png
 pid_identification_results.png
 
 # Downloaded dataset (re-fetched by download_dataset.py)

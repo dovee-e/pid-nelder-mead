@@ -319,7 +319,7 @@ def plot_all(res, zn_p, zn_t, zn_y, iters, costs, show=True):
         fontsize=12, fontweight='bold', y=1.002,
     )
 
-    out = 'PID_AutoTuning_Results.png'
+    out = 'D:\单纯形-PID\docs\PID_AutoTuning_Results.png'
     plt.savefig(out, dpi=200, bbox_inches='tight', facecolor='white')
     print(f'\nFigure saved: {out}')
     if show:
