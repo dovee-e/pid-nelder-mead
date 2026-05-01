@@ -206,7 +206,7 @@ overshoot. The optimizer finds a less aggressive but well-damped solution with
 a much lower Ki (0.05 vs 0.96), eliminating overshoot while still settling
 faster than ZN.
 
-![PID Auto-Tuning Results](PID_AutoTuning_Results.png)
+![PID Auto-Tuning Results](docs\PID_AutoTuning_Results.png)
 
 ---
 
