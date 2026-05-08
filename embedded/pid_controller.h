@@ -41,16 +41,24 @@ extern "C" {
 #  define PID_KD  80.0f
 #endif
 
+/* ── Derivative low-pass filter coefficient (N-filter) ────────────────────
+ *   Typical range 10–100; higher → less filtering, more noise sensitivity.
+ *   Can be overridden at compile time: -DPID_N_FILTER=50.0f                */
+#ifndef PID_N_FILTER
+#  define PID_N_FILTER  20.0f
+#endif
+
 /* ── Controller state (one instance per control loop) ───────────────────── */
 typedef struct {
-    float kp;           /* proportional gain                        */
-    float ki;           /* integral gain                            */
-    float kd;           /* derivative gain                          */
-    float integral;     /* accumulated integral term                */
-    float prev_error;   /* previous error for derivative estimation */
-    float i_limit;      /* anti-windup: integral clamped to ±i_lim  */
-    float out_limit;    /* output saturation: clamped to ±out_lim   */
-    int   initialized;  /* 0 until first PID_Update call            */
+    float kp;               /* proportional gain                          */
+    float ki;               /* integral gain                              */
+    float kd;               /* derivative gain                            */
+    float integral;         /* accumulated integral term                  */
+    float prev_measurement; /* previous measurement for D-on-M            */
+    float deriv_state;      /* filtered derivative state (N-filter)       */
+    float i_limit;          /* anti-windup: integral clamped to ±i_lim    */
+    float out_limit;        /* output saturation: clamped to ±out_lim     */
+    int   initialized;      /* 0 until first PID_Update call              */
 } PIDController;
 
 /* ── API ─────────────────────────────────────────────────────────────────── */

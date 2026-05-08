@@ -59,7 +59,7 @@ int main(void) {
 
     double ov_zn = (y_max_zn > r) ? (y_max_zn-r)/r*100.0 : 0.0;
     printf("ZN performance:  overshoot=%.1f%%  settle=%.0fs  ITAE=%.4f\n\n",
-           ov_zn, settle_zn, itae_zn/(T_SIM*r));
+           ov_zn, settle_zn, itae_zn/(0.5*T_SIM*T_SIM*r));
 
     /* ── 3. Nelder-Mead optimisation ────────────────────────────────────── */
     printf("Running Nelder-Mead optimisation...\n");

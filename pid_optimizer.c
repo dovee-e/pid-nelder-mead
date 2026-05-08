@@ -13,6 +13,14 @@
 #define W2 0.5
 #define W3 0.1
 
+/* ── Actuator physical limits (0–100 % heater power) ─────────────────── */
+#define U_SAT_MIN  0.0
+#define U_SAT_MAX  100.0
+
+/* ── Derivative N-filter coefficient (low-pass cutoff ≈ N rad/s) ───────
+ *   Typical range 10–100; higher → less filtering, more noise sensitivity */
+#define N_FILTER 20.0
+
 /* ────────────────────────────────────────────────────────────────────────
  * read_plant_params
  *   Reads K / tau / theta from a file written by system_identification.py.
@@ -52,10 +60,12 @@ int read_plant_params(PlantSpecs *plant, const char *filename) {
  *   The buffer is allocated on the stack (size MAX_DELAY_STEPS, compile-time
  *   constant) so there is zero heap allocation inside the cost function loop.
  *
- * PID (parallel form, forward-Euler integral, backward-difference derivative):
+ * PID (parallel form, forward-Euler integral, filtered derivative-on-measurement):
  *   e(t)  = r - y(t)
- *   u(t)  = Kp·e + Ki·∫e dt + Kd·de/dt
- *   e_prev is initialised to r so that de/dt(0) = 0  (no derivative kick).
+ *   u(t)  = Kp·e + Ki·∫e dt + Kd·D_filtered
+ *   D_filtered = dt/(1/N+dt)·(raw_deriv − D_filtered)   (1st-order LP filter)
+ *   raw_deriv  = −(y − y_prev)/dt                        (derivative on measurement)
+ *   Actuator saturation [U_SAT_MIN, U_SAT_MAX] with anti-windup.
  * ──────────────────────────────────────────────────────────────────────── */
 void simulate_step_response(double Kp, double Ki, double Kd,
                              PlantSpecs plant,
@@ -63,7 +73,13 @@ void simulate_step_response(double Kp, double Ki, double Kd,
     /* Dead-time buffer -------------------------------------------------- */
     int n_delay = (int)round(plant.theta / DT);
     if (n_delay < 1)                    n_delay = 1;
-    if (n_delay >= MAX_DELAY_STEPS)     n_delay = MAX_DELAY_STEPS - 1;
+    if (n_delay >= MAX_DELAY_STEPS) {
+        fprintf(stderr,
+                "ERROR: theta/DT = %d >= MAX_DELAY_STEPS (%d). "
+                "Increase MAX_DELAY_STEPS in pid_optimizer.h and recompile.\n",
+                n_delay, MAX_DELAY_STEPS);
+        exit(1);
+    }
     int buf_size = n_delay + 1;
 
     double y_buf[MAX_DELAY_STEPS];      /* stack-allocated, zero-initialised */
@@ -71,10 +87,15 @@ void simulate_step_response(double Kp, double Ki, double Kd,
     int write_pos = 0;
 
     /* Controller & plant state ------------------------------------------ */
-    double x        = 0.0;             /* first-order state: y_plant = x   */
-    double integral = 0.0;
-    double e_prev   = 1.0;             /* r = 1 → de/dt(0) = 0            */
+    double x               = 0.0;      /* first-order state: y_plant = x   */
+    double integral         = 0.0;
+    double prev_measurement = 0.0;      /* for derivative on measurement   */
+    double deriv_state      = 0.0;      /* filtered derivative (N-filter)  */
+    int    initialized      = 0;
     const double r  = 1.0;             /* unit-step setpoint               */
+
+    /* Pre-compute N-filter coefficient (constant per simulation) */
+    double alpha_n = N_FILTER * DT / (1.0 + N_FILTER * DT);
 
     for (int i = 0; i < n_steps; i++) {
         time_arr[i] = i * DT;
@@ -85,10 +106,31 @@ void simulate_step_response(double Kp, double Ki, double Kd,
         output[i]    = y;
 
         /* ── PID ── */
-        double e  = r - y;
-        double de = (e - e_prev) / DT;
-        e_prev    = e;
-        double u  = Kp * e + Ki * integral + Kd * de;
+        double e = r - y;
+
+        /* Derivative on measurement with N-filter (no setpoint kick) */
+        double de = 0.0;
+        if (initialized) {
+            double raw_de = -(y - prev_measurement) / DT;
+            deriv_state += alpha_n * (raw_de - deriv_state);
+            de = deriv_state;
+        }
+        prev_measurement = y;
+        initialized = 1;
+
+        double u = Kp * e + Ki * integral + Kd * de;
+
+        /* ── Actuator saturation ── */
+        if (u > U_SAT_MAX) u = U_SAT_MAX;
+        if (u < U_SAT_MIN) u = U_SAT_MIN;
+
+        /* ── Anti-windup: conditional integration ──
+         *   If u is pegged at a limit and error pushes in the same
+         *   direction, integrator is frozen to prevent windup.          */
+        int windup_pos = (u >= U_SAT_MAX && e > 0.0);
+        int windup_neg = (u <= U_SAT_MIN && e < 0.0);
+        if (!windup_pos && !windup_neg)
+            integral += e * DT;
 
         /* ── RK4 for first-order plant:  tau·ẋ = -x + K·u ── */
         double k1 = (-x               + plant.K * u) / plant.tau;
@@ -100,8 +142,6 @@ void simulate_step_response(double Kp, double Ki, double Kd,
         /* ── Store current plant output into delay buffer ── */
         y_buf[write_pos] = x;
         write_pos = (write_pos + 1) % buf_size;
-
-        integral += e * DT;
     }
 }
 
@@ -110,7 +150,8 @@ void simulate_step_response(double Kp, double Ki, double Kd,
  *
  *   J = W1·J_ITAE + W2·J_overshoot + W3·J_settle
  *
- *   J_ITAE     = integral(t·|e|, 0..T) / (T·r)     normalised to [0,1]
+ *   J_ITAE     = integral(t·|e|, 0..T) / (0.5·T²·r)  normalised to [0,1]
+ *                (max occurs when y≡0 → ∫t·r dt = 0.5·T²·r)
  *   J_overshoot = [(y_max-r)/r]²  if y_max > r      continuous square penalty
  *   J_settle   = T_settle / T_SIM                    normalised to [0,1]
  *
@@ -143,7 +184,7 @@ double pid_cost_function(double log_Kp, double log_Ki, double log_Kd,
         if (fabs(out[i] - r) > band) { settle_time = time_arr[i]; break; }
     }
 
-    double J_itae      = itae / (T_SIM * r);
+    double J_itae      = itae / (0.5 * T_SIM * T_SIM * r);
     double ov          = (y_max > r) ? (y_max - r) / r : 0.0;
     double J_overshoot = ov * ov;
     double J_settle    = settle_time / T_SIM;
@@ -421,7 +462,13 @@ void nelder_mead_optimization(OptimizationResult *result, PlantSpecs plant,
                     simplex.vertices[i].log_Ki = best->log_Ki + DELTA*(simplex.vertices[i].log_Ki - best->log_Ki);
                     simplex.vertices[i].log_Kd = best->log_Kd + DELTA*(simplex.vertices[i].log_Kd - best->log_Kd);
                 }
-                evaluate_simplex(&simplex, plant);
+                /* Vertices[0] is unchanged — re-evaluate only i=1..n-1 */
+                for (int i = 1; i < n_vertices; i++) {
+                    simplex.vertices[i].cost = pid_cost_function(
+                        simplex.vertices[i].log_Kp,
+                        simplex.vertices[i].log_Ki,
+                        simplex.vertices[i].log_Kd, plant);
+                }
             }
         }
         iteration++;
@@ -455,7 +502,7 @@ void nelder_mead_optimization(OptimizationResult *result, PlantSpecs plant,
 
     result->overshoot   = (y_max > r) ? (y_max-r)/r*100.0 : 0.0;
     result->settle_time = settle;
-    result->itae        = itae / (T_SIM * r);
+    result->itae        = itae / (0.5 * T_SIM * T_SIM * r);
 
     /* Write cost history */
     FILE *cf = fopen("cost_history.txt", "w");

@@ -15,6 +15,7 @@ Usage:
 """
 import argparse
 import sys
+import os
 import numpy as np
 import matplotlib
 import matplotlib.pyplot as plt
@@ -27,6 +28,8 @@ DT       = 0.5
 N_STEPS  = 3000
 W1, W2, W3 = 0.4, 0.5, 0.1
 MAX_DELAY   = 210
+U_SAT_MIN, U_SAT_MAX = 0.0, 100.0
+N_FILTER = 20.0
 
 # Palette (colourblind-friendly)
 C_ZN   = '#D32F2F'   # strong red
@@ -40,31 +43,54 @@ C_SETPT= '#111111'
 # ─────────────────────────────────────────────────────────────────────────────
 def simulate(Kp, Ki, Kd, plant, n_steps=N_STEPS):
     K, tau, theta = plant['K'], plant['tau'], plant['theta']
-    n_delay  = max(1, min(int(round(theta / DT)), MAX_DELAY - 1))
+    n_delay = int(round(theta / DT))
+    if n_delay < 1:
+        n_delay = 1
+    if n_delay >= MAX_DELAY:
+        raise SystemExit(
+            f"ERROR: theta/DT = {n_delay} >= MAX_DELAY ({MAX_DELAY}). "
+            "Increase MAX_DELAY in pid_visualize.py."
+        )
     buf_size = n_delay + 1
     y_buf    = np.zeros(buf_size)
     wpos     = 0
     x = integral = 0.0
-    e_prev = r = 1.0
+    prev_meas = 0.0
+    deriv_state = 0.0
+    initialized = 0
+    r = 1.0
     output   = np.empty(n_steps)
     time_arr = np.arange(n_steps) * DT
+    alpha_n = N_FILTER * DT / (1.0 + N_FILTER * DT)
 
     for i in range(n_steps):
         rpos      = (wpos + 1) % buf_size
         y         = y_buf[rpos]
         output[i] = y
-        e  = r - y
-        de = (e - e_prev) / DT
-        e_prev = e
+        e = r - y
+
+        de = 0.0
+        if initialized:
+            raw_de = -(y - prev_meas) / DT
+            deriv_state += alpha_n * (raw_de - deriv_state)
+            de = deriv_state
+        prev_meas = y
+        initialized = 1
+
         u = Kp * e + Ki * integral + Kd * de
-        k1 = (-x             + K * u) / tau
-        k2 = (-(x+DT/2*k1)  + K * u) / tau
-        k3 = (-(x+DT/2*k2)  + K * u) / tau
-        k4 = (-(x+DT*k3)    + K * u) / tau
+        if u > U_SAT_MAX: u = U_SAT_MAX
+        if u < U_SAT_MIN: u = U_SAT_MIN
+
+        if not ((u >= U_SAT_MAX and e > 0.0) or (u <= U_SAT_MIN and e < 0.0)):
+            integral += e * DT
+
+        k1 = (-x            + K * u) / tau
+        k2 = (-(x+DT/2*k1) + K * u) / tau
+        k3 = (-(x+DT/2*k2) + K * u) / tau
+        k4 = (-(x+DT*k3)   + K * u) / tau
         x += DT / 6 * (k1 + 2*k2 + 2*k3 + k4)
         y_buf[wpos] = x
         wpos = (wpos + 1) % buf_size
-        integral += e * DT
 
     return time_arr, output
 
@@ -74,7 +100,7 @@ def compute_cost(Kp, Ki, Kd, plant):
     if not np.all(np.isfinite(y)) or np.max(np.abs(y)) > 20.0:
         return 1e6
     r    = 1.0
-    itae = np.sum(t * np.abs(r - y) * DT) / (T_SIM * r)
+    itae = np.sum(t * np.abs(r - y) * DT) / (0.5 * T_SIM * T_SIM * r)
     ov   = max(0.0, (np.max(y) - r) / r) ** 2
     last = np.where(np.abs(y - r) > 0.05 * r)[0]
     st   = float(t[last[-1]]) if len(last) else 0.0
@@ -227,7 +253,7 @@ def plot_all(res, zn_p, zn_t, zn_y, iters, costs, show=True):
     ov_zn   = max(0.0, (np.max(zn_y) - r) / r * 100)
     last_zn = np.where(np.abs(zn_y - r) > 0.05)[0]
     st_zn   = float(zn_t[last_zn[-1]]) if len(last_zn) else 0.0
-    itae_zn = float(np.sum(zn_t * np.abs(r - zn_y) * DT) / (T_SIM * r))
+    itae_zn = float(np.sum(zn_t * np.abs(r - zn_y) * DT) / (0.5 * T_SIM * T_SIM * r))
 
     def _pct(val):
         return f'{val:+.1f} pp' if abs(val) < 100 else f'{val:+.0f} pp'
@@ -319,7 +345,7 @@ def plot_all(res, zn_p, zn_t, zn_y, iters, costs, show=True):
         fontsize=12, fontweight='bold', y=1.002,
     )
 
-    out = 'D:\单纯形-PID\docs\PID_AutoTuning_Results.png'
+    out = os.path.join('docs', 'PID_AutoTuning_Results.png')
     plt.savefig(out, dpi=200, bbox_inches='tight', facecolor='white')
     print(f'\nFigure saved: {out}')
     if show:
